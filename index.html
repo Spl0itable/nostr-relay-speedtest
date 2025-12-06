@@ -4,6 +4,20 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Nostr Relay Speed Test</title>
+    <script src="https://unpkg.com/@noble/secp256k1@2.1.0/lib/index.js" type="module"></script>
+    <script type="module">
+        import * as secp256k1 from 'https://esm.sh/@noble/secp256k1@2.1.0';
+        import { sha256 } from 'https://esm.sh/@noble/hashes@1.4.0/sha256';
+        import { bytesToHex, hexToBytes } from 'https://esm.sh/@noble/hashes@1.4.0/utils';
+
+        window.nostrCrypto = {
+            secp256k1,
+            sha256,
+            bytesToHex,
+            hexToBytes
+        };
+        window.dispatchEvent(new Event('nostrCryptoReady'));
+    </script>
     <style>
         * {
             margin: 0;
@@ -194,12 +208,114 @@
                 width: 100%;
             }
         }
+        .auth-section {
+            background: #f0f4ff;
+            border: 2px solid #667eea;
+            border-radius: 8px;
+            padding: 20px;
+            margin-bottom: 20px;
+        }
+        .auth-section h3 {
+            color: #667eea;
+            margin-bottom: 15px;
+            font-size: 16px;
+        }
+        .auth-toggle {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 15px;
+        }
+        .auth-toggle input[type="checkbox"] {
+            width: 18px;
+            height: 18px;
+            cursor: pointer;
+        }
+        .auth-toggle label {
+            margin: 0;
+            cursor: pointer;
+        }
+        .key-container {
+            display: none;
+        }
+        .key-container.show {
+            display: block;
+        }
+        .key-row {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 10px;
+        }
+        .key-row input {
+            flex: 1;
+            font-family: monospace;
+            font-size: 12px;
+        }
+        .key-row button {
+            padding: 10px 15px;
+            font-size: 14px;
+            white-space: nowrap;
+        }
+        .pubkey-display {
+            background: #e8f5e9;
+            border: 1px solid #66bb6a;
+            border-radius: 6px;
+            padding: 10px;
+            font-family: monospace;
+            font-size: 11px;
+            word-break: break-all;
+            color: #2e7d32;
+        }
+        .pubkey-display.empty {
+            background: #fff3e0;
+            border-color: #ffa726;
+            color: #f57c00;
+        }
+        .status.auth {
+            background: #e3f2fd;
+            color: #1976d2;
+        }
+        .auth-badge {
+            display: inline-block;
+            background: #e3f2fd;
+            color: #1976d2;
+            font-size: 10px;
+            padding: 2px 6px;
+            border-radius: 4px;
+            margin-left: 8px;
+        }
+        .auth-badge.success {
+            background: #e8f5e9;
+            color: #388e3c;
+        }
+        .auth-badge.failed {
+            background: #ffebee;
+            color: #d32f2f;
+        }
     </style>
 </head>
 <body>
     <div class="container">
         <h1>⚡ Nostr Relay Speed Test</h1>
-        
+
+        <div class="auth-section">
+            <h3>🔐 NIP-42 Authentication</h3>
+            <div class="auth-toggle">
+                <input type="checkbox" id="enableAuth" onchange="toggleAuthSection()">
+                <label for="enableAuth">Enable AUTH for relays that require it</label>
+            </div>
+            <div id="keyContainer" class="key-container">
+                <div class="key-row">
+                    <input type="password" id="privateKey" placeholder="Enter your private key (hex or nsec)">
+                    <button onclick="generateNewKey()">Generate New</button>
+                    <button onclick="toggleKeyVisibility()">Show</button>
+                </div>
+                <div class="pubkey-display empty" id="pubkeyDisplay">
+                    Public key will appear here when a valid private key is entered
+                </div>
+            </div>
+        </div>
+
         <div class="controls">
             <div class="control-group">
                 <label for="kind">Event Kind</label>
@@ -233,17 +349,186 @@
         ];
 
         let testResults = [];
+        let cryptoReady = false;
+
+        // Wait for crypto libraries to load
+        window.addEventListener('nostrCryptoReady', () => {
+            cryptoReady = true;
+            // Set up private key input listener
+            document.getElementById('privateKey').addEventListener('input', updatePubkeyDisplay);
+        });
+
+        // Toggle auth section visibility
+        function toggleAuthSection() {
+            const container = document.getElementById('keyContainer');
+            const checkbox = document.getElementById('enableAuth');
+            container.classList.toggle('show', checkbox.checked);
+        }
+
+        // Toggle private key visibility
+        function toggleKeyVisibility() {
+            const input = document.getElementById('privateKey');
+            const btn = event.target;
+            if (input.type === 'password') {
+                input.type = 'text';
+                btn.textContent = 'Hide';
+            } else {
+                input.type = 'password';
+                btn.textContent = 'Show';
+            }
+        }
+
+        // Generate a new random private key
+        function generateNewKey() {
+            if (!cryptoReady) {
+                alert('Crypto libraries are still loading. Please wait a moment.');
+                return;
+            }
+            const privateKeyBytes = new Uint8Array(32);
+            crypto.getRandomValues(privateKeyBytes);
+            const privateKeyHex = window.nostrCrypto.bytesToHex(privateKeyBytes);
+            document.getElementById('privateKey').value = privateKeyHex;
+            updatePubkeyDisplay();
+        }
+
+        // Decode nsec to hex if needed
+        function decodePrivateKey(key) {
+            key = key.trim();
+            if (key.startsWith('nsec1')) {
+                // Bech32 decode for nsec
+                const ALPHABET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+                const data = key.slice(5); // Remove 'nsec1' prefix
+                const values = [];
+                for (const char of data) {
+                    const index = ALPHABET.indexOf(char);
+                    if (index === -1) throw new Error('Invalid nsec character');
+                    values.push(index);
+                }
+                // Convert from base32 to bytes (skip checksum - last 6 chars)
+                const payload = values.slice(0, -6);
+                // Convert 5-bit groups to 8-bit bytes
+                let bits = 0;
+                let value = 0;
+                const bytes = [];
+                for (const v of payload) {
+                    value = (value << 5) | v;
+                    bits += 5;
+                    while (bits >= 8) {
+                        bits -= 8;
+                        bytes.push((value >> bits) & 0xff);
+                    }
+                }
+                return window.nostrCrypto.bytesToHex(new Uint8Array(bytes));
+            }
+            // Assume hex
+            if (!/^[0-9a-fA-F]{64}$/.test(key)) {
+                throw new Error('Invalid private key format');
+            }
+            return key.toLowerCase();
+        }
+
+        // Derive public key from private key
+        function getPublicKey(privateKeyHex) {
+            const { secp256k1, bytesToHex, hexToBytes } = window.nostrCrypto;
+            const privKeyBytes = hexToBytes(privateKeyHex);
+            const pubKeyBytes = secp256k1.getPublicKey(privKeyBytes, true);
+            // Remove the prefix byte (02 or 03) to get x-only pubkey
+            return bytesToHex(pubKeyBytes.slice(1));
+        }
+
+        // Update the pubkey display when private key changes
+        function updatePubkeyDisplay() {
+            const input = document.getElementById('privateKey');
+            const display = document.getElementById('pubkeyDisplay');
+
+            if (!input.value.trim()) {
+                display.textContent = 'Public key will appear here when a valid private key is entered';
+                display.classList.add('empty');
+                return;
+            }
+
+            try {
+                const privateKeyHex = decodePrivateKey(input.value);
+                const pubkey = getPublicKey(privateKeyHex);
+                display.textContent = 'Public Key (hex): ' + pubkey;
+                display.classList.remove('empty');
+            } catch (e) {
+                display.textContent = 'Invalid private key: ' + e.message;
+                display.classList.add('empty');
+            }
+        }
+
+        // Create and sign a NIP-42 AUTH event
+        async function createAuthEvent(challenge, relayUrl) {
+            const input = document.getElementById('privateKey');
+            if (!input.value.trim()) {
+                throw new Error('No private key configured');
+            }
+
+            const privateKeyHex = decodePrivateKey(input.value);
+            const pubkey = getPublicKey(privateKeyHex);
+            const created_at = Math.floor(Date.now() / 1000);
+
+            // NIP-42 AUTH event structure
+            const event = {
+                kind: 22242,
+                created_at: created_at,
+                tags: [
+                    ['relay', relayUrl],
+                    ['challenge', challenge]
+                ],
+                content: '',
+                pubkey: pubkey
+            };
+
+            // Serialize for hashing (NIP-01 format)
+            const serialized = JSON.stringify([
+                0,
+                event.pubkey,
+                event.created_at,
+                event.kind,
+                event.tags,
+                event.content
+            ]);
+
+            // Hash and sign
+            const { secp256k1, sha256, bytesToHex, hexToBytes } = window.nostrCrypto;
+            const hash = sha256(new TextEncoder().encode(serialized));
+            const id = bytesToHex(hash);
+
+            // Sign with schnorr
+            const sig = await secp256k1.schnorr.sign(hash, hexToBytes(privateKeyHex));
+
+            return {
+                ...event,
+                id: id,
+                sig: bytesToHex(sig)
+            };
+        }
+
+        // Get current auth state
+        function isAuthEnabled() {
+            return document.getElementById('enableAuth').checked &&
+                   document.getElementById('privateKey').value.trim() !== '';
+        }
 
         function createRelayCard(url) {
             return `
                 <div class="relay-card" id="card-${btoa(url)}">
                     <div class="relay-header">
-                        <div class="relay-url">${url}</div>
+                        <div class="relay-url">${url}<span class="auth-badge" id="auth-${btoa(url)}" style="display:none"></span></div>
                         <div class="status idle" id="status-${btoa(url)}">Idle</div>
                     </div>
                     <div class="metrics" id="metrics-${btoa(url)}"></div>
                 </div>
             `;
+        }
+
+        function updateAuthBadge(url, status, text) {
+            const badge = document.getElementById(`auth-${btoa(url)}`);
+            badge.style.display = 'inline-block';
+            badge.textContent = text;
+            badge.className = `auth-badge ${status}`;
         }
 
         function updateStatus(url, status, className) {
@@ -279,16 +564,19 @@
         async function testRelay(url) {
             const kind = document.getElementById('kind').value;
             const limit = parseInt(document.getElementById('limit').value);
-            
+
             const startTime = Date.now();
             let connectionTime = null;
             let firstEventTime = null;
             let eoseTime = null;
             let eventCount = 0;
+            let authRequired = false;
+            let authSuccess = false;
+            let subscriptionSent = false;
 
             return new Promise((resolve) => {
                 updateStatus(url, 'Connecting', 'connecting');
-                
+
                 const ws = new WebSocket(url);
                 const subscriptionId = 'speed-test-' + Math.random().toString(36).substr(2, 9);
 
@@ -302,14 +590,18 @@
                         connectionTime: null,
                         firstEventTime: null,
                         eoseTime: null,
-                        eventCount: 0
+                        eventCount: 0,
+                        authRequired,
+                        authSuccess
                     });
                 }, 10000);
 
-                ws.onopen = () => {
-                    connectionTime = Date.now() - startTime;
+                // Function to send the subscription request
+                function sendSubscription() {
+                    if (subscriptionSent) return;
+                    subscriptionSent = true;
                     updateStatus(url, 'Testing', 'testing');
-                    
+
                     const req = JSON.stringify([
                         "REQ",
                         subscriptionId,
@@ -319,12 +611,60 @@
                         }
                     ]);
                     ws.send(req);
+                }
+
+                ws.onopen = () => {
+                    connectionTime = Date.now() - startTime;
+                    // Don't send subscription immediately - wait a bit for potential AUTH challenge
+                    // Some relays send AUTH immediately on connect
+                    setTimeout(() => {
+                        if (!authRequired) {
+                            sendSubscription();
+                        }
+                    }, 100);
                 };
 
-                ws.onmessage = (event) => {
+                ws.onmessage = async (event) => {
                     const data = JSON.parse(event.data);
-                    
-                    if (data[0] === 'EVENT') {
+
+                    if (data[0] === 'AUTH') {
+                        // NIP-42 AUTH challenge received
+                        authRequired = true;
+                        const challenge = data[1];
+                        updateAuthBadge(url, '', 'AUTH Required');
+                        updateStatus(url, 'Authenticating', 'auth');
+
+                        if (isAuthEnabled()) {
+                            try {
+                                const authEvent = await createAuthEvent(challenge, url);
+                                const authMsg = JSON.stringify(['AUTH', authEvent]);
+                                ws.send(authMsg);
+                            } catch (e) {
+                                updateAuthBadge(url, 'failed', 'AUTH Failed: ' + e.message);
+                                // Continue without auth - relay may still respond
+                                sendSubscription();
+                            }
+                        } else {
+                            updateAuthBadge(url, 'failed', 'AUTH Required (not configured)');
+                            // Try anyway - some relays allow limited access
+                            sendSubscription();
+                        }
+                    } else if (data[0] === 'OK') {
+                        // OK response - could be for AUTH or other operations
+                        if (authRequired && data[1] && !authSuccess) {
+                            // This is likely the AUTH response
+                            if (data[2] === true) {
+                                authSuccess = true;
+                                updateAuthBadge(url, 'success', 'AUTH OK');
+                                // Now send subscription after successful auth
+                                sendSubscription();
+                            } else {
+                                updateAuthBadge(url, 'failed', 'AUTH Rejected: ' + (data[3] || 'unknown'));
+                                // Still try to subscribe
+                                sendSubscription();
+                            }
+                        }
+                    } else if (data[0] === 'EVENT') {
                         eventCount++;
                         if (firstEventTime === null) {
                             firstEventTime = Date.now() - startTime;
@@ -333,22 +673,48 @@
                         eoseTime = Date.now() - startTime;
                         clearTimeout(timeout);
                         ws.close();
-                        
+
                         const metrics = {
                             connectionTime,
                             firstEventTime: firstEventTime || 'N/A',
                             eoseTime,
                             eventCount
                         };
-                        
+
                         updateMetrics(url, metrics);
                         updateStatus(url, 'Complete', 'complete');
-                        
+
                         resolve({
                             url,
                             success: true,
-                            ...metrics
+                            ...metrics,
+                            authRequired,
+                            authSuccess
                         });
+                    } else if (data[0] === 'CLOSED') {
+                        // Subscription was closed, possibly due to auth requirement
+                        if (authRequired && !authSuccess) {
+                            clearTimeout(timeout);
+                            ws.close();
+                            updateStatus(url, 'Auth Required', 'failed');
+                            resolve({
+                                url,
+                                success: false,
+                                error: 'Authentication required',
+                                connectionTime,
+                                firstEventTime: null,
+                                eoseTime: null,
+                                eventCount: 0,
+                                authRequired,
+                                authSuccess
+                            });
+                        }
+                    } else if (data[0] === 'NOTICE') {
+                        // Some relays send NOTICE for auth requirements
+                        const notice = data[1] || '';
+                        if (notice.toLowerCase().includes('auth')) {
+                            updateAuthBadge(url, '', 'AUTH Notice');
+                        }
                     }
                 };
 
@@ -362,7 +728,9 @@
                         connectionTime: null,
                         firstEventTime: null,
                         eoseTime: null,
-                        eventCount: 0
+                        eventCount: 0,
+                        authRequired,
+                        authSuccess
                     });
                 };
             });
@@ -388,17 +756,26 @@
 
         function showSummary() {
             const successfulTests = testResults.filter(r => r.success);
-            
+
             if (successfulTests.length === 0) {
                 return;
             }
 
-            const fastest = successfulTests.reduce((prev, current) => 
+            const fastest = successfulTests.reduce((prev, current) =>
                 (current.eoseTime < prev.eoseTime) ? current : prev
             );
 
             const avgConnectionTime = (successfulTests.reduce((sum, r) => sum + r.connectionTime, 0) / successfulTests.length).toFixed(0);
             const avgEoseTime = (successfulTests.reduce((sum, r) => sum + r.eoseTime, 0) / successfulTests.length).toFixed(0);
+
+            // Auth statistics
+            const authRequiredCount = testResults.filter(r => r.authRequired).length;
+            const authSuccessCount = testResults.filter(r => r.authSuccess).length;
+
+            let authInfo = '';
+            if (authRequiredCount > 0) {
+                authInfo = `<p><strong>🔐 Auth required:</strong> ${authRequiredCount} relay(s), ${authSuccessCount} authenticated successfully</p>`;
+            }
 
             const summaryDiv = document.getElementById('summary');
             summaryDiv.innerHTML = `
@@ -406,6 +783,7 @@
                 <p><strong>Tests completed:</strong> ${successfulTests.length} of ${testResults.length}</p>
                 <p><strong>Average connection time:</strong> ${avgConnectionTime}ms</p>
                 <p><strong>Average EOSE time:</strong> ${avgEoseTime}ms</p>
+                ${authInfo}
                 <div class="winner">
                     <strong>🏆 Fastest Relay:</strong> ${fastest.url}<br>
                     <strong>EOSE Time:</strong> ${fastest.eoseTime}ms
