@@ -4,13 +4,13 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Nostr Relay Speed Test</title>
-    <script src="https://unpkg.com/@noble/secp256k1@2.1.0/lib/index.js" type="module"></script>
     <script type="module">
-        import * as secp256k1 from 'https://esm.sh/@noble/secp256k1@2.1.0';
+        import { schnorr, secp256k1 } from 'https://esm.sh/@noble/curves@1.4.0/secp256k1';
         import { sha256 } from 'https://esm.sh/@noble/hashes@1.4.0/sha256';
         import { bytesToHex, hexToBytes } from 'https://esm.sh/@noble/hashes@1.4.0/utils';
 
         window.nostrCrypto = {
+            schnorr,
             secp256k1,
             sha256,
             bytesToHex,
@@ -429,11 +429,10 @@
 
         // Derive public key from private key
         function getPublicKey(privateKeyHex) {
-            const { secp256k1, bytesToHex, hexToBytes } = window.nostrCrypto;
-            const privKeyBytes = hexToBytes(privateKeyHex);
-            const pubKeyBytes = secp256k1.getPublicKey(privKeyBytes, true);
-            // Remove the prefix byte (02 or 03) to get x-only pubkey
-            return bytesToHex(pubKeyBytes.slice(1));
+            const { schnorr, bytesToHex, hexToBytes } = window.nostrCrypto;
+            // schnorr.getPublicKey returns x-only (32-byte) pubkey directly
+            const pubKeyBytes = schnorr.getPublicKey(hexToBytes(privateKeyHex));
+            return bytesToHex(pubKeyBytes);
         }
 
         // Update the pubkey display when private key changes
@@ -492,12 +491,12 @@
             ]);
 
             // Hash and sign
-            const { secp256k1, sha256, bytesToHex, hexToBytes } = window.nostrCrypto;
+            const { schnorr, sha256, bytesToHex, hexToBytes } = window.nostrCrypto;
             const hash = sha256(new TextEncoder().encode(serialized));
             const id = bytesToHex(hash);
 
             // Sign with schnorr
-            const sig = await secp256k1.schnorr.sign(hash, hexToBytes(privateKeyHex));
+            const sig = schnorr.sign(hash, hexToBytes(privateKeyHex));
 
             return {
                 ...event,
